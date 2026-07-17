@@ -2,42 +2,130 @@ import mongoose from "mongoose";
 
 const Categories = mongoose.model('Categories');
 
-const allowedMimes = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
+const allowedMimes = [
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/gif"
+];
 
-const parseImageBase64 = (imageBase64, mime) => {
-    let cleanBase64 = imageBase64;
-    let finalMime = mime;
-
-    const dataUrlMatch = imageBase64.match(/^data:(image\/png|image\/jpeg|image\/jpg|image\/webp|image\/gif);base64,(.+)$/i);
-
-    if (dataUrlMatch) {
-        finalMime = dataUrlMatch[1];
-        cleanBase64 = dataUrlMatch[2];
+const isValidBase64 = (value) => {
+    if (typeof value !== "string" || value.length === 0) {
+        return false;
     }
 
-    if (!finalMime || !allowedMimes.includes(finalMime)) {
-        return {
-            error: "Mime inválido. Solo se permite png, jpeg, jpg, webp o gif."
-        };
+    const cleanValue = value.replace(/\s/g, "");
+
+    if (cleanValue.length % 4 !== 0) {
+        return false;
+    }
+
+    return /^[A-Za-z0-9+/]+={0,2}$/.test(cleanValue);
+};
+
+const detectImageMime = (buffer) => {
+    // JPEG: FF D8 FF
+    if (
+        buffer.length >= 3 &&
+        buffer[0] === 0xff &&
+        buffer[1] === 0xd8 &&
+        buffer[2] === 0xff
+    ) {
+        return "image/jpeg";
+    }
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        buffer.length >= 8 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0d &&
+        buffer[5] === 0x0a &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0x0a
+    ) {
+        return "image/png";
+    }
+
+    // GIF87a o GIF89a
+    const header6 = buffer.subarray(0, 6).toString("ascii");
+
+    if (header6 === "GIF87a" || header6 === "GIF89a") {
+        return "image/gif";
+    }
+
+    // WEBP: RIFF....WEBP
+    if (
+        buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        buffer.subarray(8, 12).toString("ascii") === "WEBP"
+    ) {
+        return "image/webp";
+    }
+
+    return null;
+};
+
+const parseImageBase64 = (imageBase64, mime) => {
+    if (!imageBase64 || typeof imageBase64 !== "string") {
+        throw new Error("Image is required in Base64 format");
+    }
+
+    let finalMime = mime;
+    let cleanBase64 = imageBase64.trim();
+
+    if (cleanBase64.includes(";base64,")) {
+        const parts = cleanBase64.split(";base64,");
+
+        if (parts.length !== 2) {
+            throw new Error("Invalid Base64 image format");
+        }
+
+        finalMime = parts[0].replace("data:", "");
+        cleanBase64 = parts[1];
+    }
+
+    cleanBase64 = cleanBase64.replace(/\s/g, "");
+
+    if (!allowedMimes.includes(finalMime)) {
+        throw new Error("Invalid image mime type");
+    }
+
+    if (!isValidBase64(cleanBase64)) {
+        throw new Error("Invalid Base64 content");
     }
 
     const imageBuffer = Buffer.from(cleanBase64, "base64");
 
     if (!imageBuffer || imageBuffer.length === 0) {
-        return {
-            error: "La imagen no contiene datos válidos."
-        };
+        throw new Error("Invalid image data");
     }
 
     if (imageBuffer.length > 1024 * 1024) {
-        return {
-            error: "La imagen supera el tamaño máximo permitido de 1MB."
-        };
+        throw new Error("Image size exceeds 1MB");
+    }
+
+    const detectedMime = detectImageMime(imageBuffer);
+
+    if (!detectedMime) {
+        throw new Error("The Base64 content is not a valid image");
+    }
+
+    const normalizedMime =
+        finalMime === "image/jpg" ? "image/jpeg" : finalMime;
+
+    if (detectedMime !== normalizedMime) {
+        throw new Error(
+            `The image content does not match the declared MIME type: ${finalMime}`
+        );
     }
 
     return {
-        imageBuffer,
-        finalMime
+        image: imageBuffer,
+        mime: detectedMime
     };
 };
 
@@ -91,152 +179,228 @@ export const getCategories = async (req, res) => {
 };
 
 export const getCategoryById = async (req, res) => {
-    await Categories.findById(req.params.id).then(category => {
-        if (!category) {
-            const msgJson = {
-                status_code: 404,
-                status_message: "Not found",
-                body_message: "The category not exists"
-            };
+    try {
+        const { id } = req.params;
 
-            return res.status(404).json(msgJson);
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                status_code: 400,
+                status_message: "Bad Request",
+                body_message: "Invalid category ID"
+            });
         }
 
-        const msgJson = {
+        const category = await Categories.findById(id);
+
+        if (!category) {
+            return res.status(404).json({
+                status_code: 404,
+                status_message: "Not Found",
+                body_message: "Category was not found"
+            });
+        }
+
+        return res.status(200).json({
             status_code: 200,
             status_message: "OK",
-            body_message: categoryResponse(category, true)
-        };
+            body_message: category
+        });
 
-        res.status(200).json(msgJson);
-    }).catch(err => {
-        const msgJson = {
+    } catch (error) {
+        console.error(error);
+
+        return res.status(500).json({
             status_code: 500,
             status_message: "Internal Server Error",
-            body_message: err
-        };
-
-        res.status(500).json(msgJson);
-    });
+            body_message: error.message
+        });
+    }
 };
 
 export const addCategories = async (req, res) => {
-    const { categoryID, categoryName, description, imageBase64, mime } = req.body;
+    try {
+        const {
+            categoryID,
+            categoryName,
+            description,
+            imageBase64,
+            mime
+        } = req.body;
 
-    if (!categoryID || !categoryName || !description || !imageBase64) {
-        const msgJson = {
-            status_code: 400,
-            status_message: "Bad request",
-            body_message: "categoryID, categoryName, description and imageBase64 are required"
-        };
-
-        return res.status(400).json(msgJson);
-    }
-
-    const imageData = parseImageBase64(imageBase64, mime);
-
-    if (imageData.error) {
-        const msgJson = {
-            status_code: 400,
-            status_message: "Bad request",
-            body_message: imageData.error
-        };
-
-        return res.status(400).json(msgJson);
-    }
-
-    await Categories.findOne({ categoryID }).then(async categoryExists => {
-        if (categoryExists) {
-            const msgJson = {
+        if (
+            !categoryID ||
+            !categoryName ||
+            !description ||
+            !imageBase64 ||
+            !mime
+        ) {
+            return res.status(400).json({
                 status_code: 400,
-                status_message: "Bad request",
-                body_message: "The CategoryID already exists"
-            };
-
-            return res.status(400).json(msgJson);
+                status_message: "Bad Request",
+                body_message: "All fields are required"
+            });
         }
+
+        const categoryExists = await Categories.findOne({ categoryID });
+
+        if (categoryExists) {
+            return res.status(400).json({
+                status_code: 400,
+                status_message: "Bad Request",
+                body_message: "Category ID already exists"
+            });
+        }
+
+        // Esta línea debe ejecutarse antes de guardar.
+        // Si el Base64 es falso, lanza un error.
+        const parsedImage = parseImageBase64(imageBase64, mime);
 
         const category = new Categories({
             categoryID,
             categoryName,
             description,
-            image: imageData.imageBuffer,
-            mime: imageData.finalMime
+            image: parsedImage.image,
+            mime: parsedImage.mime
         });
 
         await category.save();
 
-        const msgJson = {
-            status_code: 200,
-            status_message: "OK",
+        return res.status(201).json({
+            status_code: 201,
+            status_message: "Created",
             body_message: "Category was registered successfully"
-        };
+        });
 
-        res.status(200).json(msgJson);
-    }).catch(err => {
-        const msgJson = {
-            status_code: 500,
-            status_message: "Internal Server Error",
-            body_message: err
-        };
+    } catch (error) {
+        console.error("Category validation error:", error.message);
 
-        res.status(500).json(msgJson);
-    });
+        const validationMessages = [
+            "Image is required in Base64 format",
+            "Invalid Base64 image format",
+            "Invalid image mime type",
+            "Invalid Base64 content",
+            "Invalid image data",
+            "Image size exceeds 1MB",
+            "The Base64 content is not a valid image",
+            "The image content does not match"
+        ];
+
+        const isValidationError = validationMessages.some((message) =>
+            error.message.includes(message)
+        );
+
+        return res.status(isValidationError ? 400 : 500).json({
+            status_code: isValidationError ? 400 : 500,
+            status_message: isValidationError
+                ? "Bad Request"
+                : "Internal Server Error",
+            body_message: error.message
+        });
+    }
 };
-
 export const updCategories = async (req, res) => {
-    await Categories.findById(req.params.id).then(async category => {
-        if (!category) {
-            const msgJson = {
-                status_code: 404,
-                status_message: "Not found",
-                body_message: "The category not exists"
-            };
+    try {
+        const { id } = req.params;
 
-            return res.status(404).json(msgJson);
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                status_code: 400,
+                status_message: "Bad Request",
+                body_message: "Invalid category ID"
+            });
         }
 
-        if (req.body.categoryName) category.categoryName = req.body.categoryName;
-        if (req.body.description) category.description = req.body.description;
+        const category = await Categories.findById(id);
 
-        if (req.body.imageBase64) {
-            const imageData = parseImageBase64(req.body.imageBase64, req.body.mime);
+        if (!category) {
+            return res.status(404).json({
+                status_code: 404,
+                status_message: "Not Found",
+                body_message: "Category was not found"
+            });
+        }
 
-            if (imageData.error) {
-                const msgJson = {
+        const {
+            categoryID,
+            categoryName,
+            description,
+            imageBase64,
+            mime
+        } = req.body;
+
+        if (categoryID !== undefined) {
+            category.categoryID = categoryID;
+        }
+
+        if (categoryName !== undefined) {
+            category.categoryName = categoryName;
+        }
+
+        if (description !== undefined) {
+            category.description = description;
+        }
+
+        if (imageBase64 !== undefined || mime !== undefined) {
+            if (!imageBase64 || !mime) {
+                return res.status(400).json({
                     status_code: 400,
-                    status_message: "Bad request",
-                    body_message: imageData.error
-                };
-
-                return res.status(400).json(msgJson);
+                    status_message: "Bad Request",
+                    body_message: "Both imageBase64 and mime are required"
+                });
             }
 
-            category.image = imageData.imageBuffer;
-            category.mime = imageData.finalMime;
+            const parsedImage = parseImageBase64(imageBase64, mime);
+
+            category.image = parsedImage.image;
+            category.mime = parsedImage.mime;
         }
 
         await category.save();
 
-        const msgJson = {
+        return res.status(200).json({
             status_code: 200,
             status_message: "OK",
             body_message: "Category was updated successfully"
-        };
+        });
 
-        res.status(200).json(msgJson);
-    }).catch(err => {
-        const msgJson = {
-            status_code: 500,
-            status_message: "Internal Server Error",
-            body_message: err
-        };
+    } catch (error) {
+        console.error("Error updating category:", error);
 
-        res.status(500).json(msgJson);
-    });
+        const validationMessages = [
+            "Image is required in Base64 format",
+            "Invalid Base64 image format",
+            "Invalid image mime type",
+            "Invalid Base64 content",
+            "Invalid image data",
+            "Image size exceeds 1MB",
+            "The Base64 content is not a valid image",
+            "The image content does not match"
+        ];
+
+        const isValidationError = validationMessages.some((message) =>
+            error.message.includes(message)
+        );
+
+        return res.status(isValidationError ? 400 : 500).json({
+            status_code: isValidationError ? 400 : 500,
+            status_message: isValidationError
+                ? "Bad Request"
+                : "Internal Server Error",
+            body_message: error.message
+        });
+    }
 };
 
 export const delCategories = async (req, res) => {
+    const { id } = req.params;
+
+if (!mongoose.Types.ObjectId.isValid(id)) {
+    return res.status(400).json({
+        status_code: 400,
+        status_message: "Bad Request",
+        body_message: "Invalid category ID"
+    });
+}
     await Categories.findById(req.params.id).then(async category => {
         if (!category) {
             const msgJson = {

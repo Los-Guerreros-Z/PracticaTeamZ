@@ -67,23 +67,25 @@ app.use(function(req, res, next) {
 import dbConfig  from './config/configDB.js';
 
 // Try to connect to the database
-mongoose.set('strictQuery', true);
+mongoose.set("strictQuery", true);
 
-mongoose.connect(
-    `mongodb://${dbConfig.HOST}:${dbConfig.PORT}/${dbConfig.DB}`,
-    {
-        user: dbConfig.USER,
-        pass: dbConfig.PASS,
-        authSource: "admin"
-    }
-)
-    .then(() => {
+const mongoURI =
+    `mongodb://${encodeURIComponent(dbConfig.USER)}:` +
+    `${encodeURIComponent(dbConfig.PASS)}` +
+    `@${dbConfig.HOST}:${dbConfig.PORT}/${dbConfig.DB}` +
+    `?authSource=admin&directConnection=true`;
+
+mongoose.connect(mongoURI)
+    .then(async () => {
         console.log("Successfully connect to MongoDB.");
-        initial().then(r => console.log("Initial roles created"));
+
+        await initial();
+
+        console.log("Initial roles created");
     })
-    .catch(err => {
+    .catch((err) => {
         console.error("Connection error", err);
-        process.exit();
+        process.exit(1);
     });
 // Load models
 import './models/mdl_Users.js';

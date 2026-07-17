@@ -1,8 +1,8 @@
 const dbConfig = {
     HOST: "127.0.0.1",
-    PORT: 27017,
+    PORT: 27018,
     USER: "admin",
-    PASS: "parda99*",
+    PASS: "Parda99123",
     DB: "mongologin",
 };
 
